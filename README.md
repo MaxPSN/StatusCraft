@@ -1,3 +1,10 @@
+# Hello There
+
+Yeah just another Google Ai Studio vibecoded xposed module to unfucks what Android Pie, Android 11 and Android 12 did
+Still debugging it
+
+below is the untouched readme
+
 # SilhouetteX — Android 12–17 Xposed Module
 
 A lightweight LSPosed / Xposed module targeting **Android 12 (API 31) through Android 17** on AOSP-based ROMs.
