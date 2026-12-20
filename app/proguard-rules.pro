@@ -1,2 +1,0 @@
--keep class dev.SilhouetteX.AOSP.MainHook { *; }
--keep class dev.SilhouetteX.AOSP.hooks.** { *; }
