@@ -19,6 +19,7 @@ object StatusBarClockHook {
 
     private const val TAG_REPARENTED = 0x43_4C_4B_52
     private const val TAG_WATCHED = 0x43_4C_4B_57
+    private const val TAG_SECONDS_STATE = 0x43_4C_4B_53
     private val secondsGuard = ThreadLocal.withInitial { false }
 
     private val CLOCK_PADDING_DIMENS = setOf(
@@ -101,69 +102,62 @@ object StatusBarClockHook {
     }
 
     private fun hookClockAmPmAndHeaderSeconds(clockClass: Class<*>) {
-        // Sync AOSP's built-in mShowSeconds ticker strictly on pulled-down QS/shade header clocks
-        val syncMethods = arrayOf("onAttachedToWindow", "updateClock")
-        for (methodName in syncMethods) {
-            XposedBridge.hookAllMethods(
-                clockClass,
-                methodName,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (secondsGuard.get() == true) return
-                        val view = param.thisObject as? View ?: return
-                        if (!isHeaderClock(view)) return
-                        syncHeaderSecondsFlag(param.thisObject, Prefs.qsClockShowSeconds)
-                    }
-                }
-            )
-        }
-
+        // Hook ONLY getSmallTime() (verified safe across Android 12–17).
+        // Defer mShowSeconds/updateShowSeconds() to view.post{} so it NEVER runs
+        // inside onAttachedToWindow() or re-entrantly inside getSmallTime().
         XposedBridge.hookAllMethods(
             clockClass,
             "getSmallTime",
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (Prefs.clockShowAmPm) {
-                        try {
+                    try {
+                        if (Prefs.clockShowAmPm) {
                             XposedHelpers.setIntField(param.thisObject, "mAmPmStyle", 1 /* AM_PM_STYLE_SMALL */)
-                        } catch (_: Throwable) {
-                            // Ignore field rename on modified ROMs
                         }
-                    }
-
-                    val view = param.thisObject as? View ?: return
-                    if (isHeaderClock(view) && secondsGuard.get() != true) {
-                        syncHeaderSecondsFlag(param.thisObject, Prefs.qsClockShowSeconds)
+                    } catch (_: Throwable) {
+                        // Ignore field rename on modified ROMs
                     }
                 }
 
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    val view = param.thisObject as? View ?: return
-                    if (!Prefs.qsClockShowSeconds || !isHeaderClock(view)) return
+                    try {
+                        val view = param.thisObject as? View ?: return
+                        if (!isHeaderClock(view)) return
 
-                    val current = param.result as? CharSequence ?: return
-                    val text = current.toString()
-                    // Already contains seconds (e.g. 20:42:15 or 8:42:15 PM)
-                    if (text.count { it == ':' } >= 2) return
+                        val wantSeconds = Prefs.qsClockShowSeconds
+                        val lastSynced = view.getTag(TAG_SECONDS_STATE) as? Boolean
+                        if (lastSynced != wantSeconds && secondsGuard.get() != true) {
+                            view.setTag(TAG_SECONDS_STATE, wantSeconds)
+                            view.post { syncHeaderSecondsFlag(view, wantSeconds) }
+                        }
 
-                    // Fallback for ROM forks where mShowSeconds is renamed or bypassed
-                    val sec = SimpleDateFormat("ss", Locale.getDefault()).format(Date())
-                    val timeMatch = Regex("""(\d{1,2}:\d{2})""").find(text) ?: return
-                    val updated = text.replaceRange(timeMatch.range, "${timeMatch.value}:$sec")
-                    param.result = updated
+                        if (!wantSeconds) return
+                        val current = param.result as? CharSequence ?: return
+                        val text = current.toString()
+                        // Already contains seconds (e.g. 20:42:15 or 8:42:15 PM)
+                        if (text.count { it == ':' } >= 2) return
+
+                        // Fallback for ROM forks where mShowSeconds is renamed or bypassed
+                        val sec = SimpleDateFormat("ss", Locale.getDefault()).format(Date())
+                        val timeMatch = Regex("""(\d{1,2}:\d{2})""").find(text) ?: return
+                        param.result = text.replaceRange(timeMatch.range, "${timeMatch.value}:$sec")
+                    } catch (t: Throwable) {
+                        Prefs.log("Clock", "getSmallTime hook skipped: ${t.message}")
+                    }
                 }
             }
         )
     }
 
-    private fun syncHeaderSecondsFlag(clockObj: Any, enabled: Boolean) {
+    private fun syncHeaderSecondsFlag(clockView: View, enabled: Boolean) {
+        if (secondsGuard.get() == true || !clockView.isAttachedToWindow) return
         try {
-            val current = XposedHelpers.getBooleanField(clockObj, "mShowSeconds")
+            val current = XposedHelpers.getBooleanField(clockView, "mShowSeconds")
             if (current != enabled) {
-                XposedHelpers.setBooleanField(clockObj, "mShowSeconds", enabled)
+                XposedHelpers.setBooleanField(clockView, "mShowSeconds", enabled)
                 secondsGuard.set(true)
                 try {
-                    XposedHelpers.callMethod(clockObj, "updateShowSeconds")
+                    XposedHelpers.callMethod(clockView, "updateShowSeconds")
                 } finally {
                     secondsGuard.set(false)
                 }

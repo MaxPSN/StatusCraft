@@ -32,6 +32,13 @@ object WifiGenerationHook {
     private const val WIFI_STANDARD_11BE = 8 // ScanResult.WIFI_STANDARD_11BE (Wi-Fi 7, API 33+)
     private const val TAG_LAST_TINT = 0x57_49_46_54
 
+    private class BadgedWifiDrawable(
+        res: Resources,
+        bitmap: Bitmap,
+        val label: String,
+        val tintColor: Int
+    ) : BitmapDrawable(res, bitmap)
+
     private val applyGuard = ThreadLocal.withInitial { false }
 
     private val QS_HEADER_CLASS_TOKENS = arrayOf(
@@ -77,28 +84,36 @@ object WifiGenerationHook {
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     if (applyGuard.get() == true) return
-                    val iv = param.thisObject as? ImageView ?: return
-                    if (!isWifiSignalView(iv)) return
+                    try {
+                        val iv = param.thisObject as? ImageView ?: return
+                        if (!isWifiSignalView(iv)) return
 
-                    val inQsHeader = isInsideQsHeader(iv)
-                    val forceWhiteHeader = Prefs.fixQsHeaderWifiTint && inQsHeader
-                    if (forceWhiteHeader) {
-                        enforceHeaderWhiteTint(iv)
+                        val inQsHeader = isInsideQsHeader(iv)
+                        val forceWhiteHeader = Prefs.fixQsHeaderWifiTint && inQsHeader
+                        if (forceWhiteHeader) {
+                            enforceHeaderWhiteTint(iv)
+                        }
+
+                        if (!Prefs.wifiGenerationIcons) return
+                        ensureCallbackRegistered(iv.context)
+
+                        val base = param.args.getOrNull(0) as? Drawable ?: return
+                        val label = resolveWifiStandardLabel(iv.context) ?: return
+                        val tint = resolveTintForView(iv, forceWhiteHeader)
+                        if (base is BadgedWifiDrawable && base.label == label && base.tintColor == tint) {
+                            return
+                        }
+                        val badged = drawGenerationBadge(
+                            res = iv.resources,
+                            base = base,
+                            label = label,
+                            tintColor = tint,
+                            forceBaseTint = forceWhiteHeader
+                        )
+                        if (badged != null) param.args[0] = badged
+                    } catch (t: Throwable) {
+                        Prefs.log("WifiGen", "setImageDrawable hook skipped: ${t.message}")
                     }
-
-                    if (!Prefs.wifiGenerationIcons) return
-                    ensureCallbackRegistered(iv.context)
-
-                    val base = param.args.getOrNull(0) as? Drawable ?: return
-                    val label = resolveWifiStandardLabel(iv.context) ?: return
-                    val tint = resolveTintForView(iv, forceWhiteHeader)
-                    param.args[0] = drawGenerationBadge(
-                        res = iv.resources,
-                        base = base,
-                        label = label,
-                        tintColor = tint,
-                        forceBaseTint = forceWhiteHeader
-                    )
                 }
             }
         )
@@ -110,21 +125,29 @@ object WifiGenerationHook {
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (applyGuard.get() == true) return
-                    val iv = param.thisObject as? ImageView ?: return
-                    if (!isWifiSignalView(iv)) return
+                    try {
+                        val iv = param.thisObject as? ImageView ?: return
+                        if (!isWifiSignalView(iv)) return
 
-                    if (Prefs.fixQsHeaderWifiTint && isInsideQsHeader(iv)) {
-                        enforceHeaderWhiteTint(iv)
+                        if (Prefs.fixQsHeaderWifiTint && isInsideQsHeader(iv)) {
+                            enforceHeaderWhiteTint(iv)
+                        }
+                        if (!Prefs.wifiGenerationIcons) return
+                        ensureCallbackRegistered(iv.context)
+                        reapplyBadge(iv)
+                    } catch (t: Throwable) {
+                        Prefs.log("WifiGen", "setImageResource hook skipped: ${t.message}")
                     }
-                    if (!Prefs.wifiGenerationIcons) return
-                    ensureCallbackRegistered(iv.context)
-                    reapplyBadge(iv)
                 }
             }
         )
 
-        // 4. Internet / Wi-Fi Quick Settings tile badge overlay
-        hookInternetQsTile(cl)
+        // 4. Internet / Wi-Fi Quick Settings tile badge overlay (isolated try/catch)
+        try {
+            hookInternetQsTile(cl)
+        } catch (t: Throwable) {
+            Prefs.log("WifiGen", "Internet QS tile hook skipped: ${t.message}")
+        }
     }
 
     private fun hookWifiViewClass(className: String, cl: ClassLoader) {
@@ -136,30 +159,33 @@ object WifiGenerationHook {
                 method,
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
-                        val view = param.thisObject as? View ?: return
-                        val iconId = view.resources.getIdentifier("wifi_signal", "id", view.context.packageName)
-                        val iv = (if (iconId != 0) view.findViewById<ImageView>(iconId) else null) ?: return
+                        try {
+                            val view = param.thisObject as? View ?: return
+                            val iconId = view.resources.getIdentifier("wifi_signal", "id", view.context.packageName)
+                            val iv = (if (iconId != 0) view.findViewById<ImageView>(iconId) else null) ?: return
 
-                        val inQsHeader = isInsideQsHeader(iv)
-                        val forceWhiteHeader = Prefs.fixQsHeaderWifiTint && inQsHeader
+                            val inQsHeader = isInsideQsHeader(iv)
+                            val forceWhiteHeader = Prefs.fixQsHeaderWifiTint && inQsHeader
 
-                        if (forceWhiteHeader) {
-                            iv.setTag(TAG_LAST_TINT, Color.WHITE)
-                            enforceHeaderWhiteTint(iv)
-                        } else {
-                            // Store tint per-ImageView instead of a shared global variable
-                            if (method == "onDarkChanged" && param.args.size >= 3) {
-                                val tint = param.args[2] as? Int
-                                if (tint != null) iv.setTag(TAG_LAST_TINT, tint)
-                            } else if (method == "setStaticDrawableColor" && param.args.isNotEmpty()) {
-                                val tint = param.args[0] as? Int
-                                if (tint != null) iv.setTag(TAG_LAST_TINT, tint)
+                            if (forceWhiteHeader) {
+                                iv.setTag(TAG_LAST_TINT, Color.WHITE)
+                                enforceHeaderWhiteTint(iv)
+                            } else {
+                                if (method == "onDarkChanged" && param.args.size >= 3) {
+                                    val tint = param.args[2] as? Int
+                                    if (tint != null) iv.setTag(TAG_LAST_TINT, tint)
+                                } else if (method == "setStaticDrawableColor" && param.args.isNotEmpty()) {
+                                    val tint = param.args[0] as? Int
+                                    if (tint != null) iv.setTag(TAG_LAST_TINT, tint)
+                                }
                             }
-                        }
 
-                        if (!Prefs.wifiGenerationIcons) return
-                        ensureCallbackRegistered(view.context)
-                        reapplyBadge(iv)
+                            if (!Prefs.wifiGenerationIcons) return
+                            ensureCallbackRegistered(view.context)
+                            reapplyBadge(iv)
+                        } catch (t: Throwable) {
+                            Prefs.log("WifiGen", "$method hook skipped: ${t.message}")
+                        }
                     }
                 }
             )
@@ -181,6 +207,14 @@ object WifiGenerationHook {
             cl
         ) ?: return
 
+        val ctor = try {
+            drawableIconCls.getDeclaredConstructor(Drawable::class.java).apply {
+                isAccessible = true
+            }
+        } catch (_: Throwable) {
+            return
+        }
+
         for (tileClassName in tileClasses) {
             val tileCls = XposedHelpers.findClassIfExists(tileClassName, cl) ?: continue
             XposedBridge.hookAllMethods(
@@ -189,52 +223,38 @@ object WifiGenerationHook {
                 object : XC_MethodHook() {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         if (!Prefs.wifiQsTileGeneration) return
-                        val state = param.args.getOrNull(0) ?: return
-                        val tileObj = param.thisObject ?: return
-
-                        val ctx = try {
-                            XposedHelpers.getObjectField(tileObj, "mContext") as? Context
-                        } catch (_: Throwable) {
-                            null
-                        } ?: return
-
-                        ensureCallbackRegistered(ctx)
-
-                        // Only badge when tile is active AND the active transport is Wi-Fi
-                        val tileState = try {
-                            XposedHelpers.getIntField(state, "state")
-                        } catch (_: Throwable) {
-                            Tile.STATE_INACTIVE
-                        }
-                        if (tileState != Tile.STATE_ACTIVE) return
-                        if (!isActiveWifiTransport(ctx)) return
-
-                        val label = resolveWifiStandardLabel(ctx) ?: return
-                        val oldIcon = try {
-                            XposedHelpers.getObjectField(state, "icon")
-                        } catch (_: Throwable) {
-                            null
-                        } ?: return
-
-                        val baseDrawable = try {
-                            XposedHelpers.callMethod(oldIcon, "getDrawable", ctx) as? Drawable
-                        } catch (_: Throwable) {
-                            null
-                        } ?: return
-
-                        // Keep white/tintable alpha mask so QSTileViewImpl tints both arcs and badge uniformly
-                        val badged = drawGenerationBadge(
-                            res = ctx.resources,
-                            base = baseDrawable,
-                            label = label,
-                            tintColor = Color.WHITE,
-                            forceBaseTint = false
-                        )
                         try {
-                            val wrapped = XposedHelpers.newInstance(drawableIconCls, badged)
+                            val state = param.args.getOrNull(0) ?: return
+                            val tileObj = param.thisObject ?: return
+
+                            val ctx = XposedHelpers.getObjectField(tileObj, "mContext") as? Context
+                                ?: return
+
+                            ensureCallbackRegistered(ctx)
+
+                            // Only badge when tile is active AND active network transport is Wi-Fi
+                            val tileState = XposedHelpers.getIntField(state, "state")
+                            if (tileState != Tile.STATE_ACTIVE) return
+                            if (!isActiveWifiTransport(ctx)) return
+
+                            val label = resolveWifiStandardLabel(ctx) ?: return
+                            val oldIcon = XposedHelpers.getObjectField(state, "icon") ?: return
+                            val baseDrawable = XposedHelpers.callMethod(oldIcon, "getDrawable", ctx) as? Drawable
+                                ?: return
+                            if (baseDrawable is BadgedWifiDrawable && baseDrawable.label == label) return
+
+                            val badged = drawGenerationBadge(
+                                res = ctx.resources,
+                                base = baseDrawable,
+                                label = label,
+                                tintColor = Color.WHITE,
+                                forceBaseTint = false
+                            ) ?: return
+
+                            val wrapped = ctor.newInstance(badged)
                             XposedHelpers.setObjectField(state, "icon", wrapped)
                         } catch (t: Throwable) {
-                            Prefs.log("WifiGen", "QS tile icon wrap failed: ${t.message}")
+                            Prefs.log("WifiGen", "QS tile badge skipped: ${t.message}")
                         }
                     }
                 }
@@ -367,18 +387,18 @@ object WifiGenerationHook {
         val label = resolveWifiStandardLabel(iv.context) ?: return
         val forceWhiteHeader = Prefs.fixQsHeaderWifiTint && isInsideQsHeader(iv)
         val tint = resolveTintForView(iv, forceWhiteHeader)
+        if (base is BadgedWifiDrawable && base.label == label && base.tintColor == tint) return
+        val badged = drawGenerationBadge(
+            res = iv.resources,
+            base = base,
+            label = label,
+            tintColor = tint,
+            forceBaseTint = forceWhiteHeader
+        ) ?: return
         try {
             applyGuard.set(true)
             if (forceWhiteHeader) enforceHeaderWhiteTint(iv)
-            iv.setImageDrawable(
-                drawGenerationBadge(
-                    res = iv.resources,
-                    base = base,
-                    label = label,
-                    tintColor = tint,
-                    forceBaseTint = forceWhiteHeader
-                )
-            )
+            iv.setImageDrawable(badged)
         } finally {
             applyGuard.set(false)
         }
@@ -390,43 +410,48 @@ object WifiGenerationHook {
         label: String,
         tintColor: Int,
         forceBaseTint: Boolean
-    ): Drawable {
-        val w = base.intrinsicWidth.coerceAtLeast(36)
-        val h = base.intrinsicHeight.coerceAtLeast(36)
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(bitmap)
+    ): Drawable? {
+        return try {
+            val w = base.intrinsicWidth.coerceIn(36, 128)
+            val h = base.intrinsicHeight.coerceIn(36, 128)
+            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
 
-        val drawTarget = base.constantState?.newDrawable(res)?.mutate() ?: base.mutate()
-        if (forceBaseTint) {
-            drawTarget.setTint(tintColor)
+            val drawTarget = base.constantState?.newDrawable(res)?.mutate() ?: base.mutate()
+            if (forceBaseTint) {
+                drawTarget.setTint(tintColor)
+            }
+            drawTarget.setBounds(0, 0, w, h)
+            drawTarget.draw(canvas)
+
+            val textSize = if (label.length > 1) h * 0.34f else h * 0.42f
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = tintColor
+                this.textSize = textSize
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                textAlign = Paint.Align.RIGHT
+            }
+
+            val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+            }
+            val textWidth = textPaint.measureText(label)
+            val pad = w * 0.04f
+            canvas.drawRoundRect(
+                w - textWidth - pad * 2f,
+                0f,
+                w.toFloat(),
+                textSize + pad * 2f,
+                4f,
+                4f,
+                clearPaint
+            )
+
+            canvas.drawText(label, w - pad, textSize + pad * 0.5f, textPaint)
+            BadgedWifiDrawable(res, bitmap, label, tintColor)
+        } catch (t: Throwable) {
+            Prefs.log("WifiGen", "drawGenerationBadge failed: ${t.message}")
+            null
         }
-        drawTarget.setBounds(0, 0, w, h)
-        drawTarget.draw(canvas)
-
-        val textSize = if (label.length > 1) h * 0.34f else h * 0.42f
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = tintColor
-            this.textSize = textSize
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textAlign = Paint.Align.RIGHT
-        }
-
-        val clearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
-        }
-        val textWidth = textPaint.measureText(label)
-        val pad = w * 0.04f
-        canvas.drawRoundRect(
-            w - textWidth - pad * 2f,
-            0f,
-            w.toFloat(),
-            textSize + pad * 2f,
-            4f,
-            4f,
-            clearPaint
-        )
-
-        canvas.drawText(label, w - pad, textSize + pad * 0.5f, textPaint)
-        return BitmapDrawable(res, bitmap)
     }
 }

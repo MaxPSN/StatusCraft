@@ -15,9 +15,17 @@ class MainHook : IXposedHookLoadPackage {
 
         Prefs.reload()
         XposedBridge.log("[StatusCraft] Hooking com.android.systemui")
-        NotificationIconHook.install(lpparam)
-        StatusBarClockHook.install(lpparam)
-        StatusBarPrivacyPaddingHook.install(lpparam)
-        WifiGenerationHook.install(lpparam)
+        safeInstall("NotificationIconHook") { NotificationIconHook.install(lpparam) }
+        safeInstall("StatusBarClockHook") { StatusBarClockHook.install(lpparam) }
+        safeInstall("StatusBarPrivacyPaddingHook") { StatusBarPrivacyPaddingHook.install(lpparam) }
+        safeInstall("WifiGenerationHook") { WifiGenerationHook.install(lpparam) }
+    }
+
+    private fun safeInstall(name: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            XposedBridge.log("[StatusCraft][$name] Failed to install: ${t.javaClass.simpleName}: ${t.message}")
+        }
     }
 }
