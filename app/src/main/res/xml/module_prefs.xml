@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="App Icons (Launcher &amp; Recents)">
+        <SwitchPreferenceCompat
+            app:key="force_legacy_launcher_recents"
+            app:title="Prefer legacy icons (Launcher &amp; Recents)"
+            app:summary="Bypass AdaptiveIconDrawable XML in Launcher and task switcher when a legacy bitmap icon exists."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="strip_forced_legacy_wrapper"
+            app:title="Remove forced white circle wrapper"
+            app:summary="Prevent AOSP Launcher3 from shrinking legacy icons inside an opaque circle or squircle."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="transparent_adaptive_bg"
+            app:title="Transparent adaptive icon background (100%)"
+            app:summary="Replace the adaptive background layer with Color.TRANSPARENT so icons are recognizable by silhouette."
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Notifications &amp; Status Bar Icons">
+        <SwitchPreferenceCompat
+            app:key="color_notification_icons"
+            app:title="Full-color adaptive icons in shade &amp; status bar"
+            app:summary="Resolve app adaptive/launcher drawables and disable monochrome tinting on small icons."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="transparent_notification_bg"
+            app:title="Transparent background on notification icons"
+            app:summary="Keep the colored adaptive foreground silhouette floating cleanly without an opaque box."
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Status Bar Layout (Android 12–17)">
+        <SwitchPreferenceCompat
+            app:key="clock_right_side"
+            app:title="Move status bar clock to right side"
+            app:summary="Reparent the SystemUI Clock view to the end container with zero excess left padding."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="clock_show_am_pm"
+            app:title="Show AM/PM next to clock"
+            app:summary="Keep compact AM/PM text when using 12-hour format."
+            app:defaultValue="false" />
+
+        <SwitchPreferenceCompat
+            app:key="remove_privacy_indicator_padding"
+            app:title="Remove privacy indicator right padding"
+            app:summary="Collapse the reserved empty black space on the far right while keeping the active camera/mic dot visible."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="wifi_generation_icons"
+            app:title="Restore Wi-Fi 4 / 5 / 6 / 7 status icons"
+            app:summary="Overlay the active Wi-Fi standard badge using ConnectivityManager NetworkCallback."
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Diagnostics">
+        <SwitchPreferenceCompat
+            app:key="debug_logging"
+            app:title="Verbose LSPosed logging"
+            app:summary="Write hook attachment and preference reload messages to XposedBridge log."
+            app:defaultValue="false" />
+    </PreferenceCategory>
+
+</PreferenceScreen>
