@@ -18,28 +18,34 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.util.DisplayMetrics
+import android.util.TypedValue
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import dev.SilhouetteX.AOSP.Prefs
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.ZipFile
 
 object LegacyIconHook {
 
-    /**
-     * Marker subclass so BaseIconFactory only unwraps genuine legacy PNGs loaded by us
-     * and leaves blacklisted / adaptive-only apps 100% untouched for the launcher's own settings.
-     */
     private class LegacyIconDrawable(res: Resources, bitmap: Bitmap) : BitmapDrawable(res, bitmap)
 
     private val legacyCache = ConcurrentHashMap<String, Drawable>()
     private val sentinelMissing = ColorDrawable(Color.TRANSPARENT)
     private val stripGuard = ThreadLocal.withInitial { false }
+    private val inLegacyLoad = ThreadLocal.withInitial { false }
+    private val diagLogCount = AtomicInteger(0)
 
     @Volatile
     private var lastToggleState: Boolean? = null
+
+    private fun diag(msg: String) {
+        if (Prefs.debugLogging || diagLogCount.incrementAndGet() <= 12) {
+            XposedBridge.log("[SilhouetteX][Legacy] $msg")
+        }
+    }
 
     fun installForFramework(lpparam: XC_LoadPackage.LoadPackageParam) {
         hookPackageItemInfo()
@@ -47,6 +53,7 @@ object LegacyIconHook {
 
     fun installForLauncher(lpparam: XC_LoadPackage.LoadPackageParam) {
         val cl = lpparam.classLoader
+        hookApplicationPackageManager(cl)
         hookLauncherActivityInfo()
         hookPackageItemInfo()
         hookIconProvider(cl)
@@ -55,6 +62,7 @@ object LegacyIconHook {
 
     fun installForRecents(lpparam: XC_LoadPackage.LoadPackageParam) {
         val cl = lpparam.classLoader
+        hookApplicationPackageManager(cl)
         hookLauncherActivityInfo()
         hookPackageItemInfo()
         hookBaseIconFactory(cl)
@@ -73,14 +81,47 @@ object LegacyIconHook {
         val enabled = Prefs.forceLegacyLauncherRecents
         if (lastToggleState != null && lastToggleState != enabled) {
             legacyCache.clear()
+            diag("Toggle changed to $enabled, cleared icon cache")
         }
         lastToggleState = enabled
     }
 
     /**
-     * Primary icon entry point on Android 12–17 Launcher3 & Pixel Launcher.
-     * Uses AndroidAppHelper.currentApplication().packageManager (fixes missing mPm field on API 34+).
+     * Lowest-level PackageManager icon API used by Nova Launcher 6, Lawnchair,
+     * Launcher3, Trebuchet, and third-party launchers.
      */
+    private fun hookApplicationPackageManager(cl: ClassLoader) {
+        val apmClass = XposedHelpers.findClassIfExists(
+            "android.app.ApplicationPackageManager", cl
+        ) ?: return
+
+        XposedBridge.hookAllMethods(
+            apmClass,
+            "getDrawable",
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (inLegacyLoad.get() == true) return
+                    checkCacheReset()
+                    if (!Prefs.forceLegacyLauncherRecents) return
+
+                    val pkgName = param.args.getOrNull(0) as? String ?: return
+                    val resId = param.args.getOrNull(1) as? Int ?: return
+                    val appInfo = param.args.getOrNull(2) as? ApplicationInfo ?: return
+                    if (resId == 0 || Prefs.isBlacklisted(pkgName)) return
+
+                    val current = param.result as? Drawable ?: return
+                    if (current !is AdaptiveIconDrawable) return
+
+                    val pm = (param.thisObject as? PackageManager) ?: resolvePackageManager() ?: return
+                    val legacy = loadLegacyDrawable(pm, appInfo, resId)
+                    if (legacy != null) {
+                        param.result = legacy
+                    }
+                }
+            }
+        )
+    }
+
     private fun hookLauncherActivityInfo() {
         val methods = arrayOf("getIcon", "getBadgedIcon")
         for (method in methods) {
@@ -90,15 +131,13 @@ object LegacyIconHook {
                     method,
                     object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
+                            if (inLegacyLoad.get() == true) return
                             checkCacheReset()
                             if (!Prefs.forceLegacyLauncherRecents) return
 
                             val lai = param.thisObject as? LauncherActivityInfo ?: return
                             val info: ActivityInfo = lai.activityInfo ?: return
-                            if (Prefs.isBlacklisted(info.packageName)) {
-                                Prefs.log("LegacyIcon", "BLACKLIST skip: ${info.packageName}")
-                                return
-                            }
+                            if (Prefs.isBlacklisted(info.packageName)) return
 
                             val current = param.result as? Drawable ?: return
                             if (current !is AdaptiveIconDrawable) return
@@ -115,7 +154,7 @@ object LegacyIconHook {
                     }
                 )
             } catch (t: Throwable) {
-                Prefs.log("LegacyIcon", "LauncherActivityInfo.$method hook skipped: ${t.message}")
+                diag("LauncherActivityInfo.$method hook skipped: ${t.message}")
             }
         }
     }
@@ -130,20 +169,18 @@ object LegacyIconHook {
             "getIcon",
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    if (inLegacyLoad.get() == true) return
                     checkCacheReset()
                     if (!Prefs.forceLegacyLauncherRecents) return
                     val result = param.result as? Drawable ?: return
                     if (result !is AdaptiveIconDrawable) return
 
-                    // Resolve PackageItemInfo / ActivityInfo / ComponentName from arguments
-                    val firstArg = param.args.getOrNull(0) ?: return
-                    val pkgInfo = firstArg as? PackageItemInfo
-                    val pkgName = pkgInfo?.packageName ?: return
-                    if (Prefs.isBlacklisted(pkgName)) return
+                    val pkgInfo = param.args.getOrNull(0) as? PackageItemInfo ?: return
+                    if (Prefs.isBlacklisted(pkgInfo.packageName)) return
 
                     val pm = resolvePackageManager() ?: return
                     val appInfo = try {
-                        pm.getApplicationInfo(pkgName, 0)
+                        pm.getApplicationInfo(pkgInfo.packageName, 0)
                     } catch (_: Throwable) {
                         return
                     }
@@ -165,6 +202,7 @@ object LegacyIconHook {
             "loadUnbadgedIcon",
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    if (inLegacyLoad.get() == true) return
                     checkCacheReset()
                     if (!Prefs.forceLegacyLauncherRecents) return
 
@@ -192,11 +230,6 @@ object LegacyIconHook {
         )
     }
 
-    /**
-     * ONLY unwraps drawables we loaded ourselves (LegacyIconDrawable) so the launcher never
-     * stuffs our legacy PNG into a white circle wrapper. Blacklisted / adaptive-only apps pass
-     * straight through so all of your launcher's native adaptive icon settings keep working.
-     */
     private fun hookBaseIconFactory(cl: ClassLoader) {
         val factoryClass = XposedHelpers.findClassIfExists(
             "com.android.launcher3.icons.BaseIconFactory", cl
@@ -221,12 +254,6 @@ object LegacyIconHook {
         )
     }
 
-    /**
-     * Forces loading a raw non-adaptive PNG/WebP icon (just like Nova Launcher 6 on Android 9–13):
-     *  1. Direct APK Zip lookup across base + split APKs (immune to mipmap-anydpi-v26)
-     *  2. Fallback: API-25 AssetManager.setConfiguration(..., majorVersion = 25) so Android's
-     *     native resource matcher skips all -v26 adaptive XMLs even in R8-obfuscated APKs.
-     */
     fun loadLegacyDrawable(
         pm: PackageManager,
         appInfo: ApplicationInfo,
@@ -238,31 +265,37 @@ object LegacyIconHook {
             return if (cached === sentinelMissing) null else cached.constantState?.newDrawable()?.mutate() ?: cached
         }
 
-        val appRes = try {
-            pm.getResourcesForApplication(appInfo)
-        } catch (_: Throwable) {
-            null
-        }
+        inLegacyLoad.set(true)
+        try {
+            val appRes = try {
+                pm.getResourcesForApplication(appInfo)
+            } catch (_: Throwable) {
+                null
+            }
 
-        // Strategy 1: Direct APK Zip entry lookup (checks base + split_config APKs)
-        val fromZip = appRes?.let { loadLegacyFromApkZip(it, appInfo, resId) }
-        if (fromZip != null) {
-            legacyCache[cacheKey] = fromZip
-            Prefs.log("LegacyIcon", "${appInfo.packageName} -> ZIP")
-            return fromZip
-        }
+            // Strategy 1: Direct APK Zip entry lookup (checks base + split APKs)
+            val fromZip = appRes?.let { loadLegacyFromApkZip(it, appInfo, resId) }
+            if (fromZip != null) {
+                legacyCache[cacheKey] = fromZip
+                diag("${appInfo.packageName} -> ZIP OK")
+                return fromZip
+            }
 
-        // Strategy 2: Force AssetManager SDK version = 25 (Android 7.1, pre-adaptive icons)
-        val fromApi25 = loadLegacyViaApi25AssetManager(appRes, appInfo, resId)
-        if (fromApi25 != null) {
-            legacyCache[cacheKey] = fromApi25
-            Prefs.log("LegacyIcon", "${appInfo.packageName} -> API25")
-            return fromApi25
-        }
+            // Strategy 2: Direct AssetManager.getResourceValue(sdk=25) + openNonAsset
+            // (NEVER wraps in Resources(am, metrics, null), which resets sdkVersion back to 0!)
+            val fromArsc = loadLegacyViaDirectAssetManager(appRes, appInfo, resId)
+            if (fromArsc != null) {
+                legacyCache[cacheKey] = fromArsc
+                diag("${appInfo.packageName} -> ARSC-API25 OK")
+                return fromArsc
+            }
 
-        legacyCache[cacheKey] = sentinelMissing
-        Prefs.log("LegacyIcon", "${appInfo.packageName} -> NO LEGACY PNG FOUND (fallback adaptive)")
-        return null
+            legacyCache[cacheKey] = sentinelMissing
+            diag("${appInfo.packageName} -> NO LEGACY PNG (fallback adaptive)")
+            return null
+        } finally {
+            inLegacyLoad.set(false)
+        }
     }
 
     private fun loadLegacyFromApkZip(
@@ -324,79 +357,103 @@ object LegacyIconHook {
         return null
     }
 
-    @Suppress("DEPRECATION")
-    private fun loadLegacyViaApi25AssetManager(
+    /**
+     * Queries libandroidfw directly using AssetManager.setConfiguration(..., sdkVersion=25)
+     * followed immediately by AssetManager.getResourceValue(resId, 640, tv, true) and
+     * AssetManager.openNonAsset(tv.assetCookie, path, ACCESS_BUFFER).
+     * Works even on R8-obfuscated Play Store APKs (res/aB.png) without resetting sdkVersion.
+     */
+    private fun loadLegacyViaDirectAssetManager(
         appRes: Resources?,
         appInfo: ApplicationInfo,
         resId: Int
     ): Drawable? {
+        val am: AssetManager = try {
+            AssetManager::class.java.getDeclaredConstructor().newInstance()
+        } catch (t: Throwable) {
+            diag("AssetManager ctor failed: ${t.message}")
+            return null
+        }
+
         return try {
-            val am = AssetManager::class.java.getDeclaredConstructor().newInstance()
             val addPath = AssetManager::class.java.getMethod("addAssetPath", String::class.java)
             var addedAny = false
             appInfo.sourceDir?.let {
-                val cookie = addPath.invoke(am, it) as? Int ?: 0
-                if (cookie != 0) addedAny = true
+                if (((addPath.invoke(am, it) as? Int) ?: 0) != 0) addedAny = true
             }
             appInfo.splitSourceDirs?.forEach {
-                val cookie = addPath.invoke(am, it) as? Int ?: 0
-                if (cookie != 0) addedAny = true
+                if (((addPath.invoke(am, it) as? Int) ?: 0) != 0) addedAny = true
             }
             if (!addedAny) return null
 
             val sysCfg: Configuration = Resources.getSystem().configuration
             val setConfig = AssetManager::class.java.methods.firstOrNull {
                 it.name == "setConfiguration" && it.parameterTypes.size >= 17
-            }
-            if (setConfig != null) {
-                val pCount = setConfig.parameterTypes.size
-                val args = arrayOfNulls<Any>(pCount)
-                for (i in 0 until pCount) {
-                    args[i] = if (setConfig.parameterTypes[i] == String::class.java) null else 0
-                }
-                args[0] = sysCfg.mcc
-                args[1] = sysCfg.mnc
-                args[3] = sysCfg.orientation
-                args[4] = sysCfg.touchscreen
-                args[5] = DisplayMetrics.DENSITY_XXXHIGH // 640
-                args[11] = sysCfg.smallestScreenWidthDp
-                args[12] = sysCfg.screenWidthDp
-                args[13] = sysCfg.screenHeightDp
-                args[14] = sysCfg.screenLayout
-                args[15] = sysCfg.uiMode
-                args[16] = sysCfg.colorMode
-                // API 34+ adds grammaticalGender at index 17 and majorVersion (SDK) at index 18;
-                // API 31-33 has majorVersion at index 17.
-                val sdkParamIndex = setConfig.parameterTypes.indexOfLast { it == Int::class.javaPrimitiveType }
-                if (sdkParamIndex >= 17) args[sdkParamIndex] = 25
-                setConfig.invoke(am, *args)
+            } ?: run {
+                diag("AssetManager.setConfiguration not found")
+                return null
             }
 
-            val metrics = DisplayMetrics().apply {
-                densityDpi = DisplayMetrics.DENSITY_XXXHIGH
-                density = 4f
+            val pTypes = setConfig.parameterTypes
+            val args = arrayOfNulls<Any>(pTypes.size)
+            for (i in pTypes.indices) {
+                args[i] = if (pTypes[i] == String::class.java) null else 0
             }
-            val legacyRes = Resources(am, metrics, null)
-            val d = legacyRes.getDrawableForDensity(resId, DisplayMetrics.DENSITY_XXXHIGH, null)
-            if (d != null && d !is AdaptiveIconDrawable) {
-                val bmp = if (d is BitmapDrawable && d.bitmap != null) {
-                    d.bitmap
+            args[0] = sysCfg.mcc
+            args[1] = sysCfg.mnc
+            args[3] = sysCfg.orientation
+            args[4] = sysCfg.touchscreen
+            args[5] = DisplayMetrics.DENSITY_XXXHIGH
+            args[11] = sysCfg.smallestScreenWidthDp
+            args[12] = sysCfg.screenWidthDp
+            args[13] = sysCfg.screenHeightDp
+            args[14] = sysCfg.screenLayout
+            args[15] = sysCfg.uiMode
+            args[16] = sysCfg.colorMode
+            // Last Int param is majorVersion (SDK): index 17 on API 31–33, index 18 on API 34+
+            val sdkIdx = pTypes.indexOfLast { it == Int::class.javaPrimitiveType }
+            if (sdkIdx >= 17) args[sdkIdx] = 25
+            setConfig.invoke(am, *args)
+
+            val getResVal = AssetManager::class.java.getDeclaredMethod(
+                "getResourceValue",
+                Int::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType,
+                TypedValue::class.java,
+                Boolean::class.javaPrimitiveType
+            ).apply { isAccessible = true }
+
+            val tv = TypedValue()
+            val found = getResVal.invoke(am, resId, DisplayMetrics.DENSITY_XXXHIGH, tv, true) as? Boolean ?: false
+            val resolvedPath = tv.string?.toString().orEmpty()
+            if (!found || resolvedPath.isEmpty()) return null
+
+            if (resolvedPath.endsWith(".xml", ignoreCase = true)) {
+                diag("${appInfo.packageName} ARSC resolved XML: $resolvedPath")
+                return null
+            }
+
+            val openNonAsset = AssetManager::class.java.getMethod(
+                "openNonAsset",
+                Int::class.javaPrimitiveType,
+                String::class.java,
+                Int::class.javaPrimitiveType
+            )
+            val stream = openNonAsset.invoke(am, tv.assetCookie, resolvedPath, AssetManager.ACCESS_BUFFER) as? java.io.InputStream
+                ?: return null
+            stream.use { input ->
+                val bmp = BitmapFactory.decodeStream(input)
+                if (bmp != null && bmp.width >= 36 && bmp.height >= 36) {
+                    LegacyIconDrawable(appRes ?: Resources.getSystem(), bmp)
                 } else {
-                    val w = d.intrinsicWidth.coerceAtLeast(192)
-                    val h = d.intrinsicHeight.coerceAtLeast(192)
-                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
-                        val c = Canvas(b)
-                        d.setBounds(0, 0, w, h)
-                        d.draw(c)
-                    }
+                    null
                 }
-                LegacyIconDrawable(appRes ?: Resources.getSystem(), bmp)
-            } else {
-                null
             }
         } catch (t: Throwable) {
-            Prefs.log("LegacyIcon", "API-25 AssetManager failed for ${appInfo.packageName}: ${t.message}")
+            diag("${appInfo.packageName} ARSC-API25 error: ${t.javaClass.simpleName}: ${t.message}")
             null
+        } finally {
+            try { am.close() } catch (_: Throwable) {}
         }
     }
 
