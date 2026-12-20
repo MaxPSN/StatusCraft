@@ -8,6 +8,7 @@ As much as I wanted to name it "Status Bar Unfucker". It's not my work so I just
 - Unfucks the notification icon. Give the color back (custom type notification icon still display unlike Iconify)
 - Fucks the blank space on the right. The privacy indicator draws above the overlay anyway
 - Unfucks the Wifi indicator. Add back Wifi type in the icons
+- Displays seconds in pulled down Quick Setting clock
 
 Status bar<br>
 <img width="360" alt="Status bar" src="https://github.com/user-attachments/assets/d36b5254-19af-4889-b872-30ff7a295acc" /><br>
