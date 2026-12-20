@@ -2,9 +2,7 @@ package dev.SilhouetteX.AOSP.hooks
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.AdaptiveIconDrawable
-import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.service.notification.StatusBarNotification
 import android.widget.ImageView
@@ -116,10 +114,7 @@ object NotificationIconHook {
             val pm: PackageManager = context.packageManager
             val rawIcon = pm.getApplicationIcon(packageName)
             if (rawIcon is AdaptiveIconDrawable && Prefs.transparentNotificationBackground) {
-                val fg = rawIcon.foreground?.constantState?.newDrawable()?.mutate()
-                    ?: rawIcon.foreground
-                    ?: return rawIcon
-                AdaptiveIconDrawable(ColorDrawable(Color.TRANSPARENT), fg)
+                LegacyIconHook.extractTransparentForeground(context.resources, rawIcon)
             } else {
                 rawIcon
             }
