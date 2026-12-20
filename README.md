@@ -3,13 +3,12 @@
 A lightweight LSPosed / Xposed module targeting **Android 12 (API 31) through Android 17** on AOSP-based ROMs.
 
 ## Included Toggles
-- **Prefer legacy icons (Launcher & Recents)**: Skips `mipmap-anydpi-v26` adaptive XML when a legacy bitmap icon exists.
-- **Remove forced white circle wrapper**: Prevents Launcher3 `BaseIconFactory` from wrapping non-adaptive icons inside an opaque plate.
-- **Transparent adaptive icon background (100%)**: Strips the background layer of `AdaptiveIconDrawable` to `Color.TRANSPARENT` (reversibly restores alpha 255 when disabled).
+- **Force legacy PNG icons (Launcher & Recents)**: Hooks `LauncherActivityInfo.getIcon()`, `IconProvider`, and `PackageItemInfo` to bypass `mipmap-anydpi-v26` via APK Zip lookup + API-25 `AssetManager` fallback. Leaves non-legacy/blacklisted apps untouched so your launcher's own adaptive icon settings keep working.
+- **Fallback app blacklist**: Exclude packages (e.g., future Unity apps without legacy icons) so they always fall back cleanly to adaptive icons.
 - **Full-color adaptive icons in status bar & notifications**: Removes monochrome tinting and resolves full-color app drawables.
-- **Right-side status bar clock**: Reparents SystemUI's `clock` view into `status_bar_end_side_content` and clears inherited left padding/minWidth.
+- **Right-side status bar clock**: Reparents SystemUI's `clock` view next to `battery` with configurable gap (`clock_gap_dp`) and overrides `status_bar_clock_starting_padding`.
 - **Remove privacy indicator right padding**: Collapses reserved blank end-side padding while keeping the active green camera/mic dot visible.
-- **Wi-Fi 4 / 5 / 6 / 6E / 7 status icons**: Uses `ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` (zero deprecated `connectionInfo` calls) and hooks both `StatusBarWifiView` and `ModernStatusBarWifiView` / `ImageView.setImageDrawable`.
+- **Wi-Fi 4 / 5 / 6 / 6E / 7 status icons**: Uses `ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` and hooks both `StatusBarWifiView` and `ModernStatusBarWifiView` pipeline updates.
 
 ## Target Scopes (LSPosed)
 - `android`

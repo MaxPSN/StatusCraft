@@ -1,24 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
 
-    <PreferenceCategory app:title="App Icons (Launcher &amp; Recents)">
+    <PreferenceCategory app:title="Launcher &amp; Recents Legacy Icons">
         <SwitchPreferenceCompat
             app:key="force_legacy_launcher_recents"
-            app:title="Prefer legacy icons (Launcher &amp; Recents)"
-            app:summary="Bypass AdaptiveIconDrawable XML in Launcher and task switcher when a legacy bitmap icon exists."
+            app:title="Force legacy PNG icons (Launcher &amp; Recents)"
+            app:summary="Bypass mipmap-anydpi-v26 adaptive XML and load the raw legacy PNG/WebP icon (no adaptive wrapper)."
             app:defaultValue="true" />
 
-        <SwitchPreferenceCompat
-            app:key="strip_forced_legacy_wrapper"
-            app:title="Remove forced white circle wrapper"
-            app:summary="Prevent AOSP Launcher3 from shrinking legacy icons inside an opaque circle or squircle."
-            app:defaultValue="true" />
-
-        <SwitchPreferenceCompat
-            app:key="transparent_adaptive_bg"
-            app:title="Transparent adaptive icon background (100%)"
-            app:summary="Replace the adaptive background layer with Color.TRANSPARENT so icons are recognizable by silhouette."
-            app:defaultValue="true" />
+        <EditTextPreference
+            app:key="legacy_icon_blacklist"
+            app:title="Fallback app blacklist (package names)"
+            app:summary="One package per line (or comma-separated). Listed apps keep their normal adaptive icon."
+            app:dialogTitle="Excluded packages"
+            app:dialogMessage="Enter package names that lack proper legacy PNG icons (e.g. future Unity apps), one per line."
+            app:defaultValue="com.example.unityapp" />
     </PreferenceCategory>
 
     <PreferenceCategory app:title="Notifications &amp; Status Bar Icons">
@@ -39,8 +35,15 @@
         <SwitchPreferenceCompat
             app:key="clock_right_side"
             app:title="Move status bar clock to right side"
-            app:summary="Reparent the SystemUI Clock view to the end container with zero excess left padding."
+            app:summary="Reparent the SystemUI Clock view to the end container next to the battery icon."
             app:defaultValue="true" />
+
+        <EditTextPreference
+            app:key="clock_gap_dp"
+            app:title="Battery-to-clock gap (dp)"
+            app:summary="Horizontal spacing between the battery icon and right-side clock (default: 2dp)."
+            app:dialogTitle="Gap between battery and clock (dp)"
+            app:defaultValue="2" />
 
         <SwitchPreferenceCompat
             app:key="clock_show_am_pm"
@@ -65,7 +68,7 @@
         <SwitchPreferenceCompat
             app:key="debug_logging"
             app:title="Verbose LSPosed logging"
-            app:summary="Write hook attachment and preference reload messages to XposedBridge log."
+            app:summary="Log ZIP / API-25 / blacklist legacy icon resolution details to XposedBridge log."
             app:defaultValue="false" />
     </PreferenceCategory>
 

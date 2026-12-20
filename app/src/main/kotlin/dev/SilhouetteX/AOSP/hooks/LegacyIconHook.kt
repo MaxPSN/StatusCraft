@@ -1,10 +1,13 @@
 package dev.SilhouetteX.AOSP.hooks
 
+import android.app.AndroidAppHelper
+import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.content.pm.LauncherActivityInfo
 import android.content.pm.PackageItemInfo
 import android.content.pm.PackageManager
 import android.content.res.AssetManager
+import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -25,15 +28,18 @@ import java.util.zip.ZipFile
 
 object LegacyIconHook {
 
-    private val legacyCache = ConcurrentHashMap<String, Drawable?>()
-    private val sentinelNull = ColorDrawable(Color.TRANSPARENT)
+    /**
+     * Marker subclass so BaseIconFactory only unwraps genuine legacy PNGs loaded by us
+     * and leaves blacklisted / adaptive-only apps 100% untouched for the launcher's own settings.
+     */
+    private class LegacyIconDrawable(res: Resources, bitmap: Bitmap) : BitmapDrawable(res, bitmap)
+
+    private val legacyCache = ConcurrentHashMap<String, Drawable>()
+    private val sentinelMissing = ColorDrawable(Color.TRANSPARENT)
     private val stripGuard = ThreadLocal.withInitial { false }
 
-    // Tracks extracted transparent BitmapDrawables so Launcher3 never re-wraps them
-    private const val EXTRACTED_DPI_SIZE = 192
-
     @Volatile
-    private var adaptiveHooksInstalled = false
+    private var lastToggleState: Boolean? = null
 
     fun installForFramework(lpparam: XC_LoadPackage.LoadPackageParam) {
         hookPackageItemInfo()
@@ -41,47 +47,39 @@ object LegacyIconHook {
 
     fun installForLauncher(lpparam: XC_LoadPackage.LoadPackageParam) {
         val cl = lpparam.classLoader
-        hookAdaptiveIconDrawableOnce()
         hookLauncherActivityInfo()
         hookPackageItemInfo()
         hookIconProvider(cl)
         hookBaseIconFactory(cl)
-        hookShadowGenerator(cl)
     }
 
     fun installForRecents(lpparam: XC_LoadPackage.LoadPackageParam) {
         val cl = lpparam.classLoader
-        hookAdaptiveIconDrawableOnce()
         hookLauncherActivityInfo()
         hookPackageItemInfo()
         hookBaseIconFactory(cl)
-        hookShadowGenerator(cl)
+    }
 
-        val taskIconCache = XposedHelpers.findClassIfExists(
-            "com.android.quickstep.TaskIconCache", cl
-        ) ?: XposedHelpers.findClassIfExists(
-            "com.android.systemui.shared.recents.model.Task", cl
-        )
-
-        if (taskIconCache != null) {
-            XposedBridge.hookAllMethods(
-                taskIconCache,
-                "getBitmapInfo",
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val d = param.args.getOrNull(0) as? Drawable ?: return
-                        if (d is AdaptiveIconDrawable && Prefs.transparentAdaptiveBackground) {
-                            param.args[0] = extractTransparentForeground(null, d)
-                        }
-                    }
-                }
-            )
+    private fun resolvePackageManager(fallback: PackageManager? = null): PackageManager? {
+        if (fallback != null) return fallback
+        return try {
+            AndroidAppHelper.currentApplication()?.packageManager
+        } catch (_: Throwable) {
+            null
         }
     }
 
+    private fun checkCacheReset() {
+        val enabled = Prefs.forceLegacyLauncherRecents
+        if (lastToggleState != null && lastToggleState != enabled) {
+            legacyCache.clear()
+        }
+        lastToggleState = enabled
+    }
+
     /**
-     * Launcher3 / Pixel Launcher loads most app icons through LauncherActivityInfo.getIcon(dpi)
-     * and getBadgedIcon(dpi) rather than PackageItemInfo.loadUnbadgedIcon().
+     * Primary icon entry point on Android 12–17 Launcher3 & Pixel Launcher.
+     * Uses AndroidAppHelper.currentApplication().packageManager (fixes missing mPm field on API 34+).
      */
     private fun hookLauncherActivityInfo() {
         val methods = arrayOf("getIcon", "getBadgedIcon")
@@ -92,29 +90,26 @@ object LegacyIconHook {
                     method,
                     object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
-                            val lai = param.thisObject as? LauncherActivityInfo ?: return
-                            val info = lai.activityInfo ?: return
-                            val current = param.result as? Drawable ?: return
+                            checkCacheReset()
+                            if (!Prefs.forceLegacyLauncherRecents) return
 
-                            if (Prefs.forceLegacyLauncherRecents) {
-                                val pm = try {
-                                    XposedHelpers.getObjectField(lai, "mPm") as? PackageManager
-                                } catch (_: Throwable) {
-                                    null
-                                } ?: return
-                                val resId = if (info.icon != 0) info.icon else info.applicationInfo.icon
-                                if (resId != 0) {
-                                    val legacy = loadLegacyDrawable(pm, info.applicationInfo, resId)
-                                    if (legacy != null) {
-                                        param.result = legacy
-                                        Prefs.log("LegacyIcon", "Loaded legacy icon for ${info.packageName}")
-                                        return
-                                    }
-                                }
+                            val lai = param.thisObject as? LauncherActivityInfo ?: return
+                            val info: ActivityInfo = lai.activityInfo ?: return
+                            if (Prefs.isBlacklisted(info.packageName)) {
+                                Prefs.log("LegacyIcon", "BLACKLIST skip: ${info.packageName}")
+                                return
                             }
 
-                            if (Prefs.transparentAdaptiveBackground && current is AdaptiveIconDrawable) {
-                                param.result = extractTransparentForeground(null, current)
+                            val current = param.result as? Drawable ?: return
+                            if (current !is AdaptiveIconDrawable) return
+
+                            val pm = resolvePackageManager() ?: return
+                            val resId = if (info.icon != 0) info.icon else info.applicationInfo.icon
+                            if (resId == 0) return
+
+                            val legacy = loadLegacyDrawable(pm, info.applicationInfo, resId)
+                            if (legacy != null) {
+                                param.result = legacy
                             }
                         }
                     }
@@ -135,145 +130,33 @@ object LegacyIconHook {
             "getIcon",
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    checkCacheReset()
+                    if (!Prefs.forceLegacyLauncherRecents) return
                     val result = param.result as? Drawable ?: return
-                    if (Prefs.transparentAdaptiveBackground && result is AdaptiveIconDrawable) {
-                        param.result = extractTransparentForeground(null, result)
-                    }
-                }
-            }
-        )
-    }
+                    if (result !is AdaptiveIconDrawable) return
 
-    /**
-     * Prevents Launcher3 BaseIconFactory from:
-     *  1. Wrapping flat legacy icons into a white circle/squircle
-     *  2. Rendering AdaptiveIconDrawable's black mLayersBitmap background
-     *  3. Filling wrapper background color behind transparent silhouettes
-     */
-    private fun hookBaseIconFactory(cl: ClassLoader) {
-        val factoryClass = XposedHelpers.findClassIfExists(
-            "com.android.launcher3.icons.BaseIconFactory", cl
-        ) ?: return
+                    // Resolve PackageItemInfo / ActivityInfo / ComponentName from arguments
+                    val firstArg = param.args.getOrNull(0) ?: return
+                    val pkgInfo = firstArg as? PackageItemInfo
+                    val pkgName = pkgInfo?.packageName ?: return
+                    if (Prefs.isBlacklisted(pkgName)) return
 
-        XposedBridge.hookAllMethods(
-            factoryClass,
-            "setWrapperBackgroundColor",
-            object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    if (Prefs.transparentAdaptiveBackground || Prefs.stripForcedLegacyWrapper) {
-                        param.args[0] = Color.TRANSPARENT
-                    }
-                }
-            }
-        )
-
-        XposedBridge.hookAllMethods(
-            factoryClass,
-            "normalizeAndWrapToAdaptiveIcon",
-            object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val originalIcon = param.args.getOrNull(0) as? Drawable ?: return
-                    val scaleArr = param.args.getOrNull(2) as? FloatArray
-
-                    if (originalIcon !is AdaptiveIconDrawable) {
-                        // Bypass white/dark wrapper circle if stripForcedLegacyWrapper OR transparentAdaptiveBackground is enabled
-                        if (Prefs.stripForcedLegacyWrapper || Prefs.transparentAdaptiveBackground) {
-                            if (scaleArr != null && scaleArr.isNotEmpty()) {
-                                scaleArr[0] = 1.0f
-                            }
-                            param.result = originalIcon
-                        }
+                    val pm = resolvePackageManager() ?: return
+                    val appInfo = try {
+                        pm.getApplicationInfo(pkgName, 0)
+                    } catch (_: Throwable) {
                         return
                     }
+                    val resId = if (pkgInfo.icon != 0) pkgInfo.icon else appInfo.icon
+                    if (resId == 0) return
 
-                    // Extract foreground into a plain ARGB_8888 BitmapDrawable (NOT AdaptiveIconDrawable!)
-                    // so neither Android's mask bitmap nor Launcher3 draws a dark/black backing circle.
-                    if (Prefs.transparentAdaptiveBackground) {
-                        if (scaleArr != null && scaleArr.isNotEmpty()) {
-                            scaleArr[0] = 1.0f
-                        }
-                        param.result = extractTransparentForeground(null, originalIcon)
+                    val legacy = loadLegacyDrawable(pm, appInfo, resId)
+                    if (legacy != null) {
+                        param.result = legacy
                     }
                 }
             }
         )
-
-        val bitmapMethods = arrayOf("drawIconBitmap", "createIconBitmap", "createBadgedIconBitmap")
-        for (method in bitmapMethods) {
-            XposedBridge.hookAllMethods(
-                factoryClass,
-                method,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!Prefs.transparentAdaptiveBackground) return
-                        for (i in param.args.indices) {
-                            val d = param.args[i] as? AdaptiveIconDrawable ?: continue
-                            param.args[i] = extractTransparentForeground(null, d)
-                        }
-                        // Ensure wrapper background field stays transparent
-                        try {
-                            XposedHelpers.setIntField(param.thisObject, "mWrapperBackgroundColor", Color.TRANSPARENT)
-                        } catch (_: Throwable) {
-                            // Ignore if field renamed
-                        }
-                    }
-                }
-            )
-        }
-    }
-
-    /**
-     * Suppresses Launcher3's circular drop-shadow plate which appears as a dark halo/background
-     * underneath transparent silhouette icons.
-     */
-    private fun hookShadowGenerator(cl: ClassLoader) {
-        val shadowClass = XposedHelpers.findClassIfExists(
-            "com.android.launcher3.icons.ShadowGenerator", cl
-        ) ?: return
-
-        val methods = arrayOf("addPathShadow", "drawShadow", "recreateIcon")
-        for (method in methods) {
-            XposedBridge.hookAllMethods(
-                shadowClass,
-                method,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        if (!Prefs.transparentAdaptiveBackground) return
-                        if (method == "recreateIcon" && param.args.isNotEmpty() && param.args[0] is Bitmap) {
-                            // Return original transparent bitmap without baking a dark circle shadow underneath
-                            param.result = param.args[0]
-                        } else if (method == "addPathShadow" || method == "drawShadow") {
-                            param.result = null
-                        }
-                    }
-                }
-            )
-        }
-    }
-
-    /**
-     * Safety net on AdaptiveIconDrawable.getBackground() — never freezes inside Zygote
-     * so toggling transparentAdaptiveBackground OFF immediately restores normal icons.
-     */
-    private fun hookAdaptiveIconDrawableOnce() {
-        if (adaptiveHooksInstalled) return
-        adaptiveHooksInstalled = true
-
-        try {
-            XposedBridge.hookAllMethods(
-                AdaptiveIconDrawable::class.java,
-                "getBackground",
-                object : XC_MethodHook() {
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        if (stripGuard.get() == true) return
-                        if (!Prefs.transparentAdaptiveBackground) return
-                        param.result = ColorDrawable(Color.TRANSPARENT)
-                    }
-                }
-            )
-        } catch (t: Throwable) {
-            Prefs.log("LegacyIcon", "getBackground hook skipped: ${t.message}")
-        }
     }
 
     private fun hookPackageItemInfo() {
@@ -282,27 +165,27 @@ object LegacyIconHook {
             "loadUnbadgedIcon",
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
+                    checkCacheReset()
+                    if (!Prefs.forceLegacyLauncherRecents) return
+
                     val info = param.thisObject as? PackageItemInfo ?: return
-                    val pm = param.args.getOrNull(0) as? PackageManager ?: return
+                    if (Prefs.isBlacklisted(info.packageName)) return
+
                     val current = param.result as? Drawable ?: return
+                    if (current !is AdaptiveIconDrawable) return
 
-                    if (Prefs.forceLegacyLauncherRecents && info.icon != 0 && current is AdaptiveIconDrawable) {
-                        val appInfo = try {
-                            pm.getApplicationInfo(info.packageName, 0)
-                        } catch (_: Throwable) {
-                            null
-                        }
-                        if (appInfo != null) {
-                            val legacy = loadLegacyDrawable(pm, appInfo, info.icon)
-                            if (legacy != null) {
-                                param.result = legacy
-                                return
-                            }
-                        }
+                    val pm = resolvePackageManager(param.args.getOrNull(0) as? PackageManager) ?: return
+                    val appInfo = try {
+                        pm.getApplicationInfo(info.packageName, 0)
+                    } catch (_: Throwable) {
+                        return
                     }
+                    val resId = if (info.icon != 0) info.icon else appInfo.icon
+                    if (resId == 0) return
 
-                    if (Prefs.transparentAdaptiveBackground && current is AdaptiveIconDrawable) {
-                        param.result = extractTransparentForeground(null, current)
+                    val legacy = loadLegacyDrawable(pm, appInfo, resId)
+                    if (legacy != null) {
+                        param.result = legacy
                     }
                 }
             }
@@ -310,9 +193,38 @@ object LegacyIconHook {
     }
 
     /**
-     * Real legacy icon loader that ACTUALLY bypasses mipmap-anydpi-v26 on Android 12–17:
-     *  1. Direct APK Zip lookup for res/mipmap-{xxxhdpi..mdpi}{-v4}/<name>.(png|webp)
-     *  2. Fallback: API-25 AssetManager.setConfiguration(..., majorVersion=25) so Android's
+     * ONLY unwraps drawables we loaded ourselves (LegacyIconDrawable) so the launcher never
+     * stuffs our legacy PNG into a white circle wrapper. Blacklisted / adaptive-only apps pass
+     * straight through so all of your launcher's native adaptive icon settings keep working.
+     */
+    private fun hookBaseIconFactory(cl: ClassLoader) {
+        val factoryClass = XposedHelpers.findClassIfExists(
+            "com.android.launcher3.icons.BaseIconFactory", cl
+        ) ?: return
+
+        XposedBridge.hookAllMethods(
+            factoryClass,
+            "normalizeAndWrapToAdaptiveIcon",
+            object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (!Prefs.forceLegacyLauncherRecents) return
+                    val originalIcon = param.args.getOrNull(0) as? Drawable ?: return
+                    if (originalIcon is LegacyIconDrawable) {
+                        val scaleArr = param.args.getOrNull(2) as? FloatArray
+                        if (scaleArr != null && scaleArr.isNotEmpty()) {
+                            scaleArr[0] = 1.0f
+                        }
+                        param.result = originalIcon
+                    }
+                }
+            }
+        )
+    }
+
+    /**
+     * Forces loading a raw non-adaptive PNG/WebP icon (just like Nova Launcher 6 on Android 9–13):
+     *  1. Direct APK Zip lookup across base + split APKs (immune to mipmap-anydpi-v26)
+     *  2. Fallback: API-25 AssetManager.setConfiguration(..., majorVersion = 25) so Android's
      *     native resource matcher skips all -v26 adaptive XMLs even in R8-obfuscated APKs.
      */
     fun loadLegacyDrawable(
@@ -323,7 +235,7 @@ object LegacyIconHook {
         val cacheKey = "${appInfo.packageName}:$resId"
         val cached = legacyCache[cacheKey]
         if (cached != null) {
-            return if (cached === sentinelNull) null else cached.constantState?.newDrawable()?.mutate() ?: cached
+            return if (cached === sentinelMissing) null else cached.constantState?.newDrawable()?.mutate() ?: cached
         }
 
         val appRes = try {
@@ -332,17 +244,25 @@ object LegacyIconHook {
             null
         }
 
-        // Strategy 1: Direct APK zip scan (immune to anydpi-v26 qualifier precedence)
+        // Strategy 1: Direct APK Zip entry lookup (checks base + split_config APKs)
         val fromZip = appRes?.let { loadLegacyFromApkZip(it, appInfo, resId) }
         if (fromZip != null) {
             legacyCache[cacheKey] = fromZip
+            Prefs.log("LegacyIcon", "${appInfo.packageName} -> ZIP")
             return fromZip
         }
 
         // Strategy 2: Force AssetManager SDK version = 25 (Android 7.1, pre-adaptive icons)
-        val fromApi25 = loadLegacyViaApi25AssetManager(appInfo, resId)
-        legacyCache[cacheKey] = fromApi25 ?: sentinelNull
-        return fromApi25
+        val fromApi25 = loadLegacyViaApi25AssetManager(appRes, appInfo, resId)
+        if (fromApi25 != null) {
+            legacyCache[cacheKey] = fromApi25
+            Prefs.log("LegacyIcon", "${appInfo.packageName} -> API25")
+            return fromApi25
+        }
+
+        legacyCache[cacheKey] = sentinelMissing
+        Prefs.log("LegacyIcon", "${appInfo.packageName} -> NO LEGACY PNG FOUND (fallback adaptive)")
+        return null
     }
 
     private fun loadLegacyFromApkZip(
@@ -361,48 +281,44 @@ object LegacyIconHook {
             appInfo.splitSourceDirs?.forEach { add(it) }
         }
 
-        val candidates = listOf(
-            "res/mipmap-xxxhdpi-v4/$entryName.png",
-            "res/mipmap-xxxhdpi-v4/$entryName.webp",
-            "res/mipmap-xxxhdpi/$entryName.png",
-            "res/mipmap-xxxhdpi/$entryName.webp",
-            "res/mipmap-xxhdpi-v4/$entryName.png",
-            "res/mipmap-xxhdpi-v4/$entryName.webp",
-            "res/mipmap-xxhdpi/$entryName.png",
-            "res/mipmap-xxhdpi/$entryName.webp",
-            "res/mipmap-xhdpi-v4/$entryName.png",
-            "res/mipmap-xhdpi-v4/$entryName.webp",
-            "res/mipmap-xhdpi/$entryName.png",
-            "res/mipmap-xhdpi/$entryName.webp",
-            "res/mipmap-hdpi-v4/$entryName.png",
-            "res/mipmap-hdpi-v4/$entryName.webp",
-            "res/mipmap-hdpi/$entryName.png",
-            "res/mipmap-hdpi/$entryName.webp",
-            "res/mipmap-mdpi-v4/$entryName.png",
-            "res/mipmap-mdpi-v4/$entryName.webp",
-            "res/mipmap-mdpi/$entryName.png",
-            "res/mipmap-mdpi/$entryName.webp",
-            "res/drawable-xxxhdpi-v4/$entryName.png",
-            "res/drawable-xxhdpi-v4/$entryName.png",
-            "res/drawable-xhdpi-v4/$entryName.png",
-            "res/drawable-hdpi-v4/$entryName.png"
+        val folders = listOf(
+            "res/mipmap-xxxhdpi-v4",
+            "res/mipmap-xxxhdpi",
+            "res/mipmap-xxhdpi-v4",
+            "res/mipmap-xxhdpi",
+            "res/mipmap-xhdpi-v4",
+            "res/mipmap-xhdpi",
+            "res/mipmap-hdpi-v4",
+            "res/mipmap-hdpi",
+            "res/mipmap-mdpi-v4",
+            "res/mipmap-mdpi",
+            "res/drawable-xxxhdpi-v4",
+            "res/drawable-xxhdpi-v4",
+            "res/drawable-xhdpi-v4",
+            "res/drawable-hdpi-v4"
         )
+        val names = listOf(entryName, "ic_launcher", "ic_launcher_round")
+        val exts = listOf("png", "webp")
 
         for (apkPath in apkPaths) {
             try {
                 ZipFile(apkPath).use { zip ->
-                    for (candidate in candidates) {
-                        val entry = zip.getEntry(candidate) ?: continue
-                        zip.getInputStream(entry).use { input ->
-                            val bmp = BitmapFactory.decodeStream(input)
-                            if (bmp != null) {
-                                return BitmapDrawable(res, bmp)
+                    for (folder in folders) {
+                        for (name in names) {
+                            for (ext in exts) {
+                                val entry = zip.getEntry("$folder/$name.$ext") ?: continue
+                                zip.getInputStream(entry).use { input ->
+                                    val bmp = BitmapFactory.decodeStream(input)
+                                    if (bmp != null && bmp.width >= 36 && bmp.height >= 36) {
+                                        return LegacyIconDrawable(res, bmp)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             } catch (_: Throwable) {
-                // Skip unreadable split APKs
+                // Skip unreadable split APK
             }
         }
         return null
@@ -410,33 +326,49 @@ object LegacyIconHook {
 
     @Suppress("DEPRECATION")
     private fun loadLegacyViaApi25AssetManager(
+        appRes: Resources?,
         appInfo: ApplicationInfo,
         resId: Int
     ): Drawable? {
         return try {
             val am = AssetManager::class.java.getDeclaredConstructor().newInstance()
             val addPath = AssetManager::class.java.getMethod("addAssetPath", String::class.java)
-            appInfo.sourceDir?.let { addPath.invoke(am, it) }
-            appInfo.splitSourceDirs?.forEach { addPath.invoke(am, it) }
+            var addedAny = false
+            appInfo.sourceDir?.let {
+                val cookie = addPath.invoke(am, it) as? Int ?: 0
+                if (cookie != 0) addedAny = true
+            }
+            appInfo.splitSourceDirs?.forEach {
+                val cookie = addPath.invoke(am, it) as? Int ?: 0
+                if (cookie != 0) addedAny = true
+            }
+            if (!addedAny) return null
 
-            // Invoke AssetManager.setConfiguration with sdkVersion = 25 (bypasses -v26 adaptive XMLs)
+            val sysCfg: Configuration = Resources.getSystem().configuration
             val setConfig = AssetManager::class.java.methods.firstOrNull {
                 it.name == "setConfiguration" && it.parameterTypes.size >= 17
             }
             if (setConfig != null) {
-                val pTypes = setConfig.parameterTypes
-                val args = arrayOfNulls<Any>(pTypes.size)
-                for (i in pTypes.indices) {
-                    args[i] = when {
-                        pTypes[i] == String::class.java -> null
-                        pTypes[i] == Int::class.javaPrimitiveType -> 0
-                        else -> null
-                    }
+                val pCount = setConfig.parameterTypes.size
+                val args = arrayOfNulls<Any>(pCount)
+                for (i in 0 until pCount) {
+                    args[i] = if (setConfig.parameterTypes[i] == String::class.java) null else 0
                 }
-                // Set density = 640 (xxxhdpi) at index 5 and sdkVersion/majorVersion = 25 at last Int parameter
-                args[5] = 640
-                val lastIntIndex = pTypes.indexOfLast { it == Int::class.javaPrimitiveType }
-                if (lastIntIndex >= 0) args[lastIntIndex] = 25
+                args[0] = sysCfg.mcc
+                args[1] = sysCfg.mnc
+                args[3] = sysCfg.orientation
+                args[4] = sysCfg.touchscreen
+                args[5] = DisplayMetrics.DENSITY_XXXHIGH // 640
+                args[11] = sysCfg.smallestScreenWidthDp
+                args[12] = sysCfg.screenWidthDp
+                args[13] = sysCfg.screenHeightDp
+                args[14] = sysCfg.screenLayout
+                args[15] = sysCfg.uiMode
+                args[16] = sysCfg.colorMode
+                // API 34+ adds grammaticalGender at index 17 and majorVersion (SDK) at index 18;
+                // API 31-33 has majorVersion at index 17.
+                val sdkParamIndex = setConfig.parameterTypes.indexOfLast { it == Int::class.javaPrimitiveType }
+                if (sdkParamIndex >= 17) args[sdkParamIndex] = 25
                 setConfig.invoke(am, *args)
             }
 
@@ -446,18 +378,31 @@ object LegacyIconHook {
             }
             val legacyRes = Resources(am, metrics, null)
             val d = legacyRes.getDrawableForDensity(resId, DisplayMetrics.DENSITY_XXXHIGH, null)
-            if (d != null && d !is AdaptiveIconDrawable) d else null
+            if (d != null && d !is AdaptiveIconDrawable) {
+                val bmp = if (d is BitmapDrawable && d.bitmap != null) {
+                    d.bitmap
+                } else {
+                    val w = d.intrinsicWidth.coerceAtLeast(192)
+                    val h = d.intrinsicHeight.coerceAtLeast(192)
+                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
+                        val c = Canvas(b)
+                        d.setBounds(0, 0, w, h)
+                        d.draw(c)
+                    }
+                }
+                LegacyIconDrawable(appRes ?: Resources.getSystem(), bmp)
+            } else {
+                null
+            }
         } catch (t: Throwable) {
-            Prefs.log("LegacyIcon", "API-25 AssetManager fallback failed for ${appInfo.packageName}: ${t.message}")
+            Prefs.log("LegacyIcon", "API-25 AssetManager failed for ${appInfo.packageName}: ${t.message}")
             null
         }
     }
 
     /**
-     * Extracts ONLY the foreground layer of an AdaptiveIconDrawable onto a genuinely
-     * transparent ARGB_8888 BitmapDrawable (NOT an AdaptiveIconDrawable!), eliminating
-     * Android's opaque black mLayersBitmap and Launcher3's adaptive circle backing.
-     * Zooms from the 108dp adaptive canvas to the central 72dp safe artwork zone (1.5x).
+     * Kept solely for NotificationIconHook.kt (status bar notification icons).
+     * Do NOT alter — notification icons are verified working.
      */
     fun extractTransparentForeground(
         res: Resources?,
@@ -469,12 +414,11 @@ object LegacyIconHook {
                 ?: adaptive.foreground
                 ?: return adaptive
 
-            val size = EXTRACTED_DPI_SIZE
+            val size = 192
             val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             bmp.eraseColor(Color.TRANSPARENT)
 
             val canvas = Canvas(bmp)
-            // Adaptive foreground is 108dp with artwork centered inside 72dp (18dp margin each side = 0.25 * 72dp)
             val bleed = (size * 0.25f).toInt()
             fg.setBounds(-bleed, -bleed, size + bleed, size + bleed)
             fg.draw(canvas)

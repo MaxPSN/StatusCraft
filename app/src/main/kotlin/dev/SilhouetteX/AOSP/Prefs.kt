@@ -7,15 +7,17 @@ object Prefs {
     const val PREFS_NAME = "dev.SilhouetteX.AOSP_preferences"
 
     const val KEY_FORCE_LEGACY = "force_legacy_launcher_recents"
-    const val KEY_STRIP_WRAPPER = "strip_forced_legacy_wrapper"
-    const val KEY_TRANSPARENT_BG = "transparent_adaptive_bg"
+    const val KEY_LEGACY_BLACKLIST = "legacy_icon_blacklist"
     const val KEY_COLOR_NOTIF_ICONS = "color_notification_icons"
     const val KEY_TRANSPARENT_NOTIF_BG = "transparent_notification_bg"
     const val KEY_CLOCK_RIGHT = "clock_right_side"
+    const val KEY_CLOCK_GAP_DP = "clock_gap_dp"
     const val KEY_CLOCK_AM_PM = "clock_show_am_pm"
     const val KEY_REMOVE_PRIVACY_PADDING = "remove_privacy_indicator_padding"
     const val KEY_WIFI_GEN = "wifi_generation_icons"
     const val KEY_DEBUG_LOG = "debug_logging"
+
+    private const val DEFAULT_BLACKLIST_RAW = "com.example.unityapp"
 
     @Volatile
     private var cachedPrefs: XSharedPreferences? = null
@@ -42,8 +44,6 @@ object Prefs {
         }
 
         return try {
-            // Do NOT call makeWorldReadable() from inside hooked target processes;
-            // LSPosed manages xposedsharedprefs visibility automatically.
             XSharedPreferences("dev.SilhouetteX.AOSP", PREFS_NAME).also {
                 it.reload()
                 cachedPrefs = it
@@ -66,11 +66,16 @@ object Prefs {
     private fun getBool(key: String, fallback: Boolean): Boolean {
         val p = prefs() ?: return fallback
         return try {
-            if (p.contains(key)) {
-                p.getBoolean(key, fallback)
-            } else {
-                fallback
-            }
+            if (p.contains(key)) p.getBoolean(key, fallback) else fallback
+        } catch (_: Throwable) {
+            fallback
+        }
+    }
+
+    private fun getString(key: String, fallback: String): String {
+        val p = prefs() ?: return fallback
+        return try {
+            p.getString(key, fallback) ?: fallback
         } catch (_: Throwable) {
             fallback
         }
@@ -79,11 +84,19 @@ object Prefs {
     val forceLegacyLauncherRecents: Boolean
         get() = getBool(KEY_FORCE_LEGACY, true)
 
-    val stripForcedLegacyWrapper: Boolean
-        get() = getBool(KEY_STRIP_WRAPPER, true)
+    val legacyIconBlacklist: Set<String>
+        get() {
+            val raw = getString(KEY_LEGACY_BLACKLIST, DEFAULT_BLACKLIST_RAW)
+            return raw.split(',', '\n', '\r', ';', ' ')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+        }
 
-    val transparentAdaptiveBackground: Boolean
-        get() = getBool(KEY_TRANSPARENT_BG, true)
+    fun isBlacklisted(packageName: String?): Boolean {
+        if (packageName.isNullOrBlank()) return false
+        return packageName in legacyIconBlacklist
+    }
 
     val colorNotificationIcons: Boolean
         get() = getBool(KEY_COLOR_NOTIF_ICONS, true)
@@ -93,6 +106,12 @@ object Prefs {
 
     val clockRightSide: Boolean
         get() = getBool(KEY_CLOCK_RIGHT, true)
+
+    val clockGapDp: Int
+        get() {
+            val raw = getString(KEY_CLOCK_GAP_DP, "2")
+            return raw.trim().toIntOrNull()?.coerceIn(0, 16) ?: 2
+        }
 
     val clockShowAmPm: Boolean
         get() = getBool(KEY_CLOCK_AM_PM, false)
