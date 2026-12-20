@@ -138,7 +138,7 @@ object WifiGenerationHook {
                     override fun afterHookedMethod(param: MethodHookParam) {
                         val view = param.thisObject as? View ?: return
                         val iconId = view.resources.getIdentifier("wifi_signal", "id", view.context.packageName)
-                        val iv = if (iconId != 0) view.findViewById<ImageView>(iconId) else null ?: return
+                        val iv = (if (iconId != 0) view.findViewById<ImageView>(iconId) else null) ?: return
 
                         val inQsHeader = isInsideQsHeader(iv)
                         val forceWhiteHeader = Prefs.fixQsHeaderWifiTint && inQsHeader
@@ -177,7 +177,7 @@ object WifiGenerationHook {
             "com.android.systemui.qs.tiles.WifiTile"
         )
         val drawableIconCls = XposedHelpers.findClassIfExists(
-            "com.android.systemui.qs.tileimpl.QSTileImpl$DrawableIcon",
+            "com.android.systemui.qs.tileimpl.QSTileImpl\$DrawableIcon",
             cl
         ) ?: return
 

@@ -148,7 +148,7 @@ object StatusBarClockHook {
 
                     // Fallback for ROM forks where mShowSeconds is renamed or bypassed
                     val sec = SimpleDateFormat("ss", Locale.getDefault()).format(Date())
-                    val timeMatch = Regex("""(d{1,2}:d{2})""").find(text) ?: return
+                    val timeMatch = Regex("""(\d{1,2}:\d{2})""").find(text) ?: return
                     val updated = text.replaceRange(timeMatch.range, "${timeMatch.value}:$sec")
                     param.result = updated
                 }
