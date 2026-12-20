@@ -1,20 +1,18 @@
-# SilhouetteX — Android 12–17 Xposed Module
+# StatusCraft — Android 12–17 SystemUI Xposed Module
 
-A lightweight LSPosed / Xposed module targeting **Android 12 (API 31) through Android 17** on AOSP-based ROMs.
+A lightweight LSPosed / Xposed module targeting **Android 12 (API 31) through Android 17** on AOSP-based ROMs. Scopes exclusively to `com.android.systemui`.
 
 ## Included Toggles
-- **Force legacy PNG icons (Launcher & Recents)**: Hooks `LauncherActivityInfo.getIcon()`, `IconProvider`, and `PackageItemInfo` to bypass `mipmap-anydpi-v26` via APK Zip lookup + API-25 `AssetManager` fallback. Leaves non-legacy/blacklisted apps untouched so your launcher's own adaptive icon settings keep working.
-- **Fallback app blacklist**: Exclude packages (e.g., future Unity apps without legacy icons) so they always fall back cleanly to adaptive icons.
-- **Full-color adaptive icons in status bar & notifications**: Removes monochrome tinting and resolves full-color app drawables.
+- **Full-color adaptive icons in status bar & notifications**: Removes monochrome tinting and resolves full-color app drawables with optional transparent background extraction.
 - **Right-side status bar clock**: Reparents SystemUI's `clock` view next to `battery` with configurable gap (`clock_gap_dp`) and overrides `status_bar_clock_starting_padding`.
+- **Show seconds in pulled-down clock**: Enables live seconds exclusively on Quick Settings / shade header clock views (`mShowSeconds` + `updateShowSeconds()`, with format fallback).
 - **Remove privacy indicator right padding**: Collapses reserved blank end-side padding while keeping the active green camera/mic dot visible.
-- **Wi-Fi 4 / 5 / 6 / 6E / 7 status icons**: Uses `ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` and hooks both `StatusBarWifiView` and `ModernStatusBarWifiView` pipeline updates.
+- **Wi-Fi 4 / 5 / 6 / 6E / 7 status bar icons**: Uses `ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO)` and hooks both `StatusBarWifiView` and `ModernStatusBarWifiView` pipeline updates.
+- **Wi-Fi type badge in Internet QS tile**: Hooks `InternetTile`, `InternetTileNewImpl`, and `WifiTile` `handleUpdateState()` to display the active Wi-Fi standard badge inside the tile icon.
+- **Android 13 QS header Wi-Fi tint fix**: Replaces global tint state with per-view tags and forces crisp white tint inside Quick Settings headers so light-wallpaper dark tint never leaks into the dark shade.
 
-## Target Scopes (LSPosed)
-- `android`
+## Target Scope (LSPosed)
 - `com.android.systemui`
-- `com.android.launcher3`
-- `com.google.android.apps.nexuslauncher`
 
 ## Building the APK
 ```bash
@@ -24,10 +22,10 @@ gradle wrapper --gradle-version 8.7
 ```
 
 ## Automated Build (GitHub Actions)
-Push this folder to a GitHub repository and download the compiled APK artifact from the **Build SilhouetteX APK** workflow run.
+Push this folder to a GitHub repository and download the compiled APK artifact from the **Build StatusCraft APK** workflow run.
 
 ## Activation
 1. Install `app-debug.apk`.
-2. Open **LSPosed Manager → Modules → SilhouetteX**.
-3. Enable the module and ensure the target scopes above are checked.
-4. Reboot once, then use **Restart SystemUI** / **Restart Launcher** inside the app after changing toggles.
+2. Open **LSPosed Manager → Modules → StatusCraft**.
+3. Enable the module and ensure `com.android.systemui` is checked.
+4. Reboot once, then use **Restart SystemUI** inside the app after changing toggles.

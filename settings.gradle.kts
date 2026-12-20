@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SilhouetteX"
+rootProject.name = "StatusCraft"
 include(":app")

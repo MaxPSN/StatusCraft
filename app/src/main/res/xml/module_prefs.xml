@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PreferenceScreen xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory app:title="Status Bar &amp; Notification Icons">
+        <SwitchPreferenceCompat
+            app:key="color_notification_icons"
+            app:title="Full-color adaptive icons in shade &amp; status bar"
+            app:summary="Resolve app adaptive/launcher drawables and disable monochrome tinting on small icons."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="transparent_notification_bg"
+            app:title="Transparent background on notification icons"
+            app:summary="Keep the colored adaptive foreground silhouette floating cleanly without an opaque box."
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Clock &amp; Privacy Padding (Android 12–17)">
+        <SwitchPreferenceCompat
+            app:key="clock_right_side"
+            app:title="Move status bar clock to right side"
+            app:summary="Reparent the SystemUI Clock view to the end container next to the battery icon."
+            app:defaultValue="true" />
+
+        <EditTextPreference
+            app:key="clock_gap_dp"
+            app:title="Battery-to-clock gap (dp)"
+            app:summary="Horizontal spacing between the battery icon and right-side clock (default: 2dp)."
+            app:dialogTitle="Gap between battery and clock (dp)"
+            app:defaultValue="2" />
+
+        <SwitchPreferenceCompat
+            app:key="qs_clock_show_seconds"
+            app:title="Show seconds in pulled-down clock"
+            app:summary="Display live seconds exclusively in the Quick Settings / shade header clock."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="clock_show_am_pm"
+            app:title="Show AM/PM next to clock"
+            app:summary="Keep compact AM/PM text when using 12-hour format."
+            app:defaultValue="false" />
+
+        <SwitchPreferenceCompat
+            app:key="remove_privacy_indicator_padding"
+            app:title="Remove privacy indicator right padding"
+            app:summary="Collapse the reserved empty black space on the far right while keeping the active camera/mic dot visible."
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Wi-Fi Indicators &amp; Quick Settings">
+        <SwitchPreferenceCompat
+            app:key="wifi_generation_icons"
+            app:title="Restore Wi-Fi 4 / 5 / 6 / 7 status bar icons"
+            app:summary="Overlay the active Wi-Fi standard badge using ConnectivityManager NetworkCallback."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="wifi_qs_tile_generation"
+            app:title="Show Wi-Fi type badge in Internet QS tile"
+            app:summary="Also draw the active Wi-Fi 4 / 5 / 6 / 6E / 7 badge inside the Internet Quick Settings tile icon."
+            app:defaultValue="true" />
+
+        <SwitchPreferenceCompat
+            app:key="fix_qs_header_wifi_tint"
+            app:title="Fix grey/black QS header Wi-Fi bars (Android 13)"
+            app:summary="Isolate icon tint per ImageView and keep Quick Settings header Wi-Fi bars white."
+            app:defaultValue="true" />
+    </PreferenceCategory>
+
+    <PreferenceCategory app:title="Diagnostics">
+        <SwitchPreferenceCompat
+            app:key="debug_logging"
+            app:title="Verbose LSPosed logging"
+            app:summary="Log preference reloads, Wi-Fi standard updates, and hook details to XposedBridge log."
+            app:defaultValue="false" />
+    </PreferenceCategory>
+
+</PreferenceScreen>

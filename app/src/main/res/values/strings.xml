@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">StatusCraft</string>
+    <string name="xposed_description">Android 12–17 SystemUI tweaks: colored notification icons, right-side clock, pulled-down clock seconds, zero privacy padding, Wi-Fi 4/5/6/7 status &amp; Internet QS tile badges, and Android 13 QS header tint fix.</string>
+    <string name="restart_systemui">Restart SystemUI</string>
+</resources>
