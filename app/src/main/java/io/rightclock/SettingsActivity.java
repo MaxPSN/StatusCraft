@@ -3,9 +3,11 @@ package io.rightclock;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.util.TypedValue;
 import android.view.ViewGroup;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -70,11 +72,59 @@ public class SettingsActivity extends Activity {
         TextView note = new TextView(this);
         note.setText("Changes to status bar clock placement require restarting System UI or rebooting the device.");
         note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        note.setPadding(0, dp(20), 0, dp(8));
+        note.setPadding(0, dp(20), 0, dp(12));
         note.setAlpha(0.75f);
         root.addView(note);
 
+        Button restartBtn = new Button(this);
+        restartBtn.setText("Restart System UI");
+        restartBtn.setAllCaps(false);
+        restartBtn.setTextColor(Color.WHITE);
+        restartBtn.setBackgroundColor(Color.parseColor("#1A73E8"));
+        LinearLayout.LayoutParams btnParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        btnParams.topMargin = dp(4);
+        btnParams.bottomMargin = dp(16);
+        restartBtn.setOnClickListener(v -> restartSystemUi(restartBtn));
+        root.addView(restartBtn, btnParams);
+
         setContentView(scroll);
+    }
+
+    private void restartSystemUi(Button button) {
+        button.setEnabled(false);
+        button.setText("Restarting System UI...");
+        new Thread(() -> {
+            boolean success = false;
+            String errorDetail = null;
+            try {
+                // Works on Magisk, KernelSU, and APatch environments.
+                Process p = Runtime.getRuntime().exec(
+                        new String[]{"su", "-c", "pkill -f com.android.systemui || killall com.android.systemui"});
+                int exitCode = p.waitFor();
+                success = (exitCode == 0);
+                if (!success) {
+                    errorDetail = "Exit code " + exitCode;
+                }
+            } catch (Throwable t) {
+                errorDetail = t.getMessage();
+            }
+
+            final boolean ok = success;
+            final String err = errorDetail;
+            runOnUiThread(() -> {
+                button.setEnabled(true);
+                button.setText("Restart System UI");
+                if (ok) {
+                    Toast.makeText(this, "System UI restarted.", Toast.LENGTH_SHORT).show();
+                } else {
+                    String msg = "Could not restart System UI (root required"
+                            + (err != null ? ": " + err : "")
+                            + "). Reboot to apply changes.";
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                }
+            });
+        }).start();
     }
 
     @SuppressWarnings("deprecation")
