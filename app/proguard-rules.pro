@@ -1,2 +1,0 @@
--keep class io.StatusCraft.AOSP.MainHook { *; }
--keep class io.StatusCraft.AOSP.hooks.** { *; }
