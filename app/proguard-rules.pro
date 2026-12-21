@@ -1,0 +1,4 @@
+-keep class io.rightclock.MainHook { *; }
+-keep class io.rightclock.StatusBarClockHook { *; }
+-keep class io.rightclock.QsClockSecondsHook { *; }
+-keep class io.rightclock.ModuleConfig { *; }
