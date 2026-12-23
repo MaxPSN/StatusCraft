@@ -31,12 +31,14 @@ object WifiGenerationHook {
 
     private const val WIFI_STANDARD_11BE = 8 // ScanResult.WIFI_STANDARD_11BE (Wi-Fi 7, API 33+)
     private const val TAG_LAST_TINT = 0x57_49_46_54
+    private const val TAG_RAW_DRAWABLE = 0x57_49_46_52
 
     private class BadgedWifiDrawable(
         res: Resources,
         bitmap: Bitmap,
         val label: String,
-        val tintColor: Int
+        val maskColor: Int,
+        val rawId: Int
     ) : BitmapDrawable(res, bitmap)
 
     private val applyGuard = ThreadLocal.withInitial { false }
@@ -53,8 +55,7 @@ object WifiGenerationHook {
         "qs_header",
         "split_shade_status_bar",
         "combined_qs_headers",
-        "quick_qs_status_icons",
-        "header_system_icons"
+        "quick_qs_status_icons"
     )
 
     @Volatile
@@ -98,17 +99,22 @@ object WifiGenerationHook {
                         ensureCallbackRegistered(iv.context)
 
                         val base = param.args.getOrNull(0) as? Drawable ?: return
+                        val rawBase = resolveRawDrawable(iv, base) ?: return
                         val label = resolveWifiStandardLabel(iv.context) ?: return
-                        val tint = resolveTintForView(iv, forceWhiteHeader)
-                        if (base is BadgedWifiDrawable && base.label == label && base.tintColor == tint) {
+                        // When ImageView already has a tint/colorFilter, render a pure white alpha mask
+                        // so Android tints bars & badge ONCE (prevents alpha double-tinting / light grey on white).
+                        val maskColor = resolveMaskColor(iv, forceWhiteHeader)
+                        val rawId = System.identityHashCode(rawBase)
+                        if (base is BadgedWifiDrawable && base.label == label && base.maskColor == maskColor && base.rawId == rawId) {
                             return
                         }
                         val badged = drawGenerationBadge(
                             res = iv.resources,
-                            base = base,
+                            rawBase = rawBase,
                             label = label,
-                            tintColor = tint,
-                            forceBaseTint = forceWhiteHeader
+                            maskColor = maskColor,
+                            rawId = rawId,
+                            forceWhiteMask = true
                         )
                         if (badged != null) param.args[0] = badged
                     } catch (t: Throwable) {
@@ -245,10 +251,11 @@ object WifiGenerationHook {
 
                             val badged = drawGenerationBadge(
                                 res = ctx.resources,
-                                base = baseDrawable,
+                                rawBase = baseDrawable,
                                 label = label,
-                                tintColor = Color.WHITE,
-                                forceBaseTint = false
+                                maskColor = Color.WHITE,
+                                rawId = System.identityHashCode(baseDrawable),
+                                forceWhiteMask = true
                             ) ?: return
 
                             val wrapped = ctor.newInstance(badged)
@@ -315,10 +322,20 @@ object WifiGenerationHook {
         }
     }
 
-    private fun resolveTintForView(iv: ImageView, forceWhiteHeader: Boolean): Int {
+    private fun resolveRawDrawable(iv: ImageView, current: Drawable): Drawable? {
+        return if (current is BadgedWifiDrawable) {
+            iv.getTag(TAG_RAW_DRAWABLE) as? Drawable
+        } else {
+            iv.setTag(TAG_RAW_DRAWABLE, current)
+            current
+        }
+    }
+
+    private fun resolveMaskColor(iv: ImageView, forceWhiteHeader: Boolean): Int {
         if (forceWhiteHeader) return Color.WHITE
-        val fromList = iv.imageTintList?.defaultColor
-        if (fromList != null && fromList != 0) return fromList
+        // If ImageView applies its own imageTintList or colorFilter (standard on A12–17),
+        // ALWAYS return opaque WHITE so the pixels aren't multiplied by alpha twice!
+        if (iv.imageTintList != null || iv.colorFilter != null) return Color.WHITE
         return (iv.getTag(TAG_LAST_TINT) as? Int) ?: Color.WHITE
     }
 
@@ -383,17 +400,23 @@ object WifiGenerationHook {
     }
 
     private fun reapplyBadge(iv: ImageView) {
-        val base = iv.drawable ?: return
+        val current = iv.drawable ?: return
+        val rawBase = resolveRawDrawable(iv, current) ?: return
         val label = resolveWifiStandardLabel(iv.context) ?: return
         val forceWhiteHeader = Prefs.fixQsHeaderWifiTint && isInsideQsHeader(iv)
-        val tint = resolveTintForView(iv, forceWhiteHeader)
-        if (base is BadgedWifiDrawable && base.label == label && base.tintColor == tint) return
+        val maskColor = resolveMaskColor(iv, forceWhiteHeader)
+        val rawId = System.identityHashCode(rawBase)
+        if (current is BadgedWifiDrawable && current.label == label && current.maskColor == maskColor && current.rawId == rawId) {
+            if (forceWhiteHeader) enforceHeaderWhiteTint(iv)
+            return
+        }
         val badged = drawGenerationBadge(
             res = iv.resources,
-            base = base,
+            rawBase = rawBase,
             label = label,
-            tintColor = tint,
-            forceBaseTint = forceWhiteHeader
+            maskColor = maskColor,
+            rawId = rawId,
+            forceWhiteMask = true
         ) ?: return
         try {
             applyGuard.set(true)
@@ -406,27 +429,30 @@ object WifiGenerationHook {
 
     private fun drawGenerationBadge(
         res: Resources,
-        base: Drawable,
+        rawBase: Drawable,
         label: String,
-        tintColor: Int,
-        forceBaseTint: Boolean
+        maskColor: Int,
+        rawId: Int,
+        forceWhiteMask: Boolean
     ): Drawable? {
         return try {
-            val w = base.intrinsicWidth.coerceIn(36, 128)
-            val h = base.intrinsicHeight.coerceIn(36, 128)
+            val w = rawBase.intrinsicWidth.coerceIn(36, 128)
+            val h = rawBase.intrinsicHeight.coerceIn(36, 128)
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
 
-            val drawTarget = base.constantState?.newDrawable(res)?.mutate() ?: base.mutate()
-            if (forceBaseTint) {
-                drawTarget.setTint(tintColor)
+            val drawTarget = rawBase.constantState?.newDrawable(res)?.mutate() ?: rawBase.mutate()
+            drawTarget.clearColorFilter()
+            if (forceWhiteMask) {
+                drawTarget.setTintMode(PorterDuff.Mode.SRC_IN)
+                drawTarget.setTint(maskColor)
             }
             drawTarget.setBounds(0, 0, w, h)
             drawTarget.draw(canvas)
 
             val textSize = if (label.length > 1) h * 0.34f else h * 0.42f
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = tintColor
+                color = maskColor
                 this.textSize = textSize
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 textAlign = Paint.Align.RIGHT
@@ -448,7 +474,7 @@ object WifiGenerationHook {
             )
 
             canvas.drawText(label, w - pad, textSize + pad * 0.5f, textPaint)
-            BadgedWifiDrawable(res, bitmap, label, tintColor)
+            BadgedWifiDrawable(res, bitmap, label, maskColor, rawId)
         } catch (t: Throwable) {
             Prefs.log("WifiGen", "drawGenerationBadge failed: ${t.message}")
             null
